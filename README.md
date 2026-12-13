@@ -10,12 +10,15 @@ A Home Assistant dashboard card that shows your discovered [MeshCore](https://me
 
 - **All discovered nodes** that advertise a position: repeaters, clients, room servers and sensors
 - **Live routes**: when your companion hears a packet, the card draws the repeaters it travelled through
-- **Activity list** with time, packet type, hops and, where readable, sender and text. Click an entry to highlight its route and fade all other nodes. Click it again to go back.
+- **Activity list** with time, packet type, hops and, where readable, sender and text. Click an entry to highlight its route, fade all other nodes and list every hop with its distance. Click it again to go back.
+- **Heatmap** of the most used links between nodes
 - **Filters** by node type and by when a node was last heard, plus a search by name or ID
-- **Details** for each node: type, distance from home, last heard, ID
+- **Details** for each node: type, distance from home, last heard, ID and the recent packets that passed it. While the details are open, the map highlights the routes of these packets.
 - Light and dark mode, phone layout, English and German, visual editor
 
 ![One selected route in dark mode](images/route.png)
+
+![Heatmap of the most used links](images/heatmap.png)
 
 ## Requirements
 
@@ -35,7 +38,7 @@ The **Contact Discovery Mode** of the integration can stay on **Data only**. It 
 ### Manual
 
 1. Copy `dist/meshcore-map-card.js` to `/config/www/`.
-2. Add `/local/meshcore-map-card.js?v=1.3.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
+2. Add `/local/meshcore-map-card.js?v=1.4.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
 
 ## Usage
 
@@ -59,6 +62,7 @@ All options are optional.
 | `max_age_days` | `7` | Show nodes heard in the last days. `0` shows all. |
 | `radius_km` | `25` | Radius around home that is visible at the start. `0` fits all nodes. |
 | `activity` | `true` | Show live radio traffic when the card opens. |
+| `heatmap` | `false` | Show the heatmap when the card opens. |
 | `refresh` | `300` | Seconds between two reads of the node list, at least 30. |
 | `height` | | Fixed height, for example `600px`. |
 | `entry_id` | all | Show only what this companion knows and hears. The editor offers a list. |
@@ -73,12 +77,21 @@ All options are optional.
 - **Bold pink line**: a route from the last 12 seconds. **Thin pink line**: from the last 5 minutes.
 - **Dashed line**: at least one repeater in between is unknown or has no known position.
 
+### Heatmap
+
+Click **Heatmap** to color the links between nodes by how many packets used them in the last 7 days: thin and blue for rarely, thick and red for often. The scale is logarithmic. Click a link to see both nodes, the number of packets and the distance.
+
+- **It counts only while the card is open** in a visible browser tab. Home Assistant closes the connection of a hidden tab after 5 minutes, unless you turn that off in your user profile. A wall tablet that always shows the card gives the best result.
+- **Each browser has its own heatmap.** The counts stay in the browser storage. To start again, clear the site data of Home Assistant in the browser. This also signs you out.
+- **It shows the ways to you**, not the traffic of the whole network. Links next to your home are therefore always the most used.
+- Links with an unknown or ambiguous node in between are left out.
+
 ## Good to know
 
 - **You see what your companion hears**, not the whole network.
 - **Several companions** are combined: each node and each packet appears once. All routes end at your home location, even if a companion is somewhere else. To see only one companion, choose it in the list above the map. The choice applies to you only, until you reload the page. The option `entry_id` sets it permanently for everyone and hides the list.
 - **Live traffic is for administrators only.** Home Assistant does not let other users read these events. They see the map with all nodes, without the live list.
-- **Packets identify repeaters by a short hash.** With 1-byte hashes, several repeaters can share one. The card then leaves the hop open instead of guessing.
+- **Packets identify repeaters by a short hash.** With 1-byte hashes, several repeaters can share one. The card then leaves the hop open and shows `?` with the hash instead of guessing.
 - **The activity list starts empty** when you load the page and keeps the last 100 packets.
 - **Keep your database small.** The integration fires many `meshcore_raw_event` events, and Home Assistant stores them by default. The card does not need them in the database:
 
@@ -103,7 +116,7 @@ There is no build step. `demo/` runs the card with invented nodes:
 python3 -m http.server 8000
 ```
 
-Then open `http://localhost:8000/demo/`. Add `?dark`, `?lang=de`, `?user`, `?two` (two companions) or `?select` to try variants. To add a language, copy the block `en` in `STRINGS`.
+Then open `http://localhost:8000/demo/`. Add `?dark`, `?lang=de`, `?user`, `?two` (two companions), `?heat` or `?select` to try variants. To add a language, copy the block `en` in `STRINGS`.
 
 ## Deutsch
 

@@ -4,7 +4,7 @@
  * Data: the action meshcore.get_contacts and the event meshcore_raw_event. The card never transmits.
  * MIT License. Options: see README.md
  */
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const LEAFLET = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/";
 const JS_SRI = "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH";
 const CSS_SRI = "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H";
@@ -12,12 +12,14 @@ const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const OSM_ATTRIBUTION =
   '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 
-const DEFAULTS = { max_age_days: 7, radius_km: 25, refresh: 300, activity: true };
+const DEFAULTS = { max_age_days: 7, radius_km: 25, refresh: 300, activity: true, heatmap: false };
 const COLORS = { 2: "#1976d2", 1: "#e67700", 3: "#8e24aa", 4: "#00897b", 0: "#607d8b" };
 const LIVE = "#e91e90";
 const FRESH = 12; // seconds a route stays highlighted
 const KEEP = 300; // seconds until a route disappears
 const MAX_LOG = 100;
+const HEAT = ["#3b82c4", "#2bb5a0", "#f2c230", "#f07f1d", "#d7191c"]; // rarely to often used
+const HEAT_DAYS = 7;
 
 const STRINGS = {
   en: {
@@ -38,6 +40,11 @@ const STRINGS = {
     showAll: "Show all",
     home: "Home",
     live: "Live",
+    heat: "Heatmap",
+    heatEmpty: "Heatmap: no data yet. It collects while the card is open.",
+    heatStatus: (links, packets, since) =>
+      `Heatmap: ${links} links from ${packets} packets since ${since}. Blue: rarely used, red: often used.`,
+    heatLink: (n) => `${n} ${n === 1 ? "packet" : "packets"} in the last ${HEAT_DAYS} days`,
     loading: "Loading nodes …",
     waiting: "Waiting for radio traffic …",
     noAction: "The action meshcore.get_contacts is missing. Is the MeshCore integration set up and up to date?",
@@ -59,10 +66,14 @@ const STRINGS = {
     viaUnknown: "Sent directly, route unknown",
     via: (n, last) => `${n} ${n === 1 ? "hop" : "hops"}, last ${last}`,
     copies: (n) => `, received ${n}×`,
+    sender: "Unknown sender",
+    shortest: (n) => `Shortest of ${n} received ways:`,
+    involved: (n, total) => `Part of ${n} of the last ${total} packets:`,
     form: {
       max_age_days: "Show nodes heard in the last … days (0 = all)",
       radius_km: "Initial radius around home in km (0 = fit all nodes)",
       activity: "Show live radio traffic",
+      heatmap: "Show the heatmap when the card opens",
       refresh: "Refresh interval in seconds",
       height: "Fixed height, for example 600px",
       entry_id: "Only this companion (empty = all)",
@@ -86,6 +97,11 @@ const STRINGS = {
     showAll: "Alles zeigen",
     home: "Zuhause",
     live: "Live",
+    heat: "Heatmap",
+    heatEmpty: "Heatmap: noch keine Daten. Sie sammelt, solange die Karte offen ist.",
+    heatStatus: (links, packets, since) =>
+      `Heatmap: ${links} Strecken aus ${packets} Paketen seit ${since}. Blau: selten genutzt, rot: oft genutzt.`,
+    heatLink: (n) => `${n} ${n === 1 ? "Paket" : "Pakete"} in den letzten ${HEAT_DAYS} Tagen`,
     loading: "Lade Knoten …",
     waiting: "Warte auf Funkverkehr …",
     noAction: "Die Aktion meshcore.get_contacts fehlt. Ist die MeshCore-Integration eingerichtet und aktuell?",
@@ -107,10 +123,14 @@ const STRINGS = {
     viaUnknown: "Gezielt gesendet, Weg unbekannt",
     via: (n, last) => `${n} ${n === 1 ? "Hop" : "Hops"}, zuletzt ${last}`,
     copies: (n) => `, ${n}× empfangen`,
+    sender: "Absender unbekannt",
+    shortest: (n) => `Kürzester von ${n} empfangenen Wegen:`,
+    involved: (n, total) => `An ${n} der letzten ${total} Pakete beteiligt:`,
     form: {
       max_age_days: "Knoten der letzten … Tage zeigen (0 = alle)",
       radius_km: "Startausschnitt um Zuhause in km (0 = alle Knoten)",
       activity: "Live-Funkverkehr anzeigen",
+      heatmap: "Heatmap beim Öffnen anzeigen",
       refresh: "Aktualisierung in Sekunden",
       height: "Feste Höhe, zum Beispiel 600px",
       entry_id: "Nur dieses MeshCore-Gerät (leer = alle)",
@@ -122,6 +142,90 @@ const strings = (lang) => STRINGS[String(lang || "en").split("-")[0]] || STRINGS
 
 // Survives switching between dashboard views, but not a page reload.
 const activity = [];
+
+// How often each link was used, kept in this browser: { day: { companion: { "nodeA|nodeB": packets, "#": all } } }.
+// The companion "" stands for all companions together.
+const traffic = {
+  key: "meshcore-map-card-traffic",
+  tab: Math.random().toString(36).slice(2),
+  rev: 0,
+  pending: {},
+
+  read() {
+    let data;
+    try {
+      data = JSON.parse(localStorage.getItem(this.key));
+    } catch (err) {
+      // Not available or damaged: start again.
+    }
+    const today = Math.floor(Date.now() / 864e5);
+    const days = Object.entries(data && typeof data === "object" ? data : {});
+    this.data = Object.fromEntries(days.filter(([day, part]) => part && day > today - HEAT_DAYS && day <= today));
+    this.rev++;
+  },
+
+  // Every open tab receives the same packets: only one of them may count.
+  counts() {
+    try {
+      const now = Date.now();
+      const writer = JSON.parse(localStorage.getItem(`${this.key}-writer`));
+      if (writer && writer.tab !== this.tab && Math.abs(now - writer.at) < 90000) return false;
+      localStorage.setItem(`${this.key}-writer`, JSON.stringify({ tab: this.tab, at: now }));
+    } catch (err) {
+      // No storage: count for this tab only.
+    }
+    return true;
+  },
+
+  add(companion, link) {
+    const day = (this.pending[Math.floor(Date.now() / 864e5)] ||= {});
+    const links = (day[companion] ||= {});
+    links[link] = (links[link] || 0) + 1;
+    this.rev++;
+    this.timer ||= setTimeout(() => this.save(), 5000);
+  },
+
+  save() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!Object.keys(this.pending).length) return;
+    this.read();
+    for (const [day, companions] of Object.entries(this.pending)) {
+      for (const [companion, links] of Object.entries(companions)) {
+        const to = ((this.data[day] ||= {})[companion] ||= {});
+        for (const [link, n] of Object.entries(links)) to[link] = (to[link] || 0) + n;
+      }
+    }
+    try {
+      localStorage.setItem(this.key, JSON.stringify(this.data));
+      this.pending = {};
+    } catch (err) {
+      this.read(); // storage full or not available: keep the new numbers in memory
+    }
+  },
+
+  sum(companion) {
+    if (!this.data) this.read();
+    const links = new Map();
+    let since;
+    for (const part of [this.data, this.pending]) {
+      for (const [day, companions] of Object.entries(part)) {
+        if (!companions[companion]) continue;
+        since = Math.min(since ?? Infinity, Number(day));
+        for (const [link, n] of Object.entries(companions[companion])) links.set(link, (links.get(link) || 0) + n);
+      }
+    }
+    const packets = links.get("#") || 0;
+    links.delete("#");
+    return { links, packets, since: new Date((since || 0) * 864e5) };
+  },
+};
+window.addEventListener("storage", (ev) => {
+  if (ev.key === traffic.key) traffic.read();
+});
+window.addEventListener("pagehide", () => traffic.save());
+
+const short = (key) => (key === "home" ? key : key.slice(0, 8));
 
 let leafletPromise;
 function loadLeaflet(t) {
@@ -161,6 +265,7 @@ class MeshcoreMapCard extends HTMLElement {
     this._all = [];
     this._hops = new Map();
     this._links = new Map();
+    this._heatLines = new Map();
     this._hidden = new Set();
     this._markers = new Map();
     this._query = "";
@@ -180,6 +285,7 @@ class MeshcoreMapCard extends HTMLElement {
         { name: "max_age_days", default: DEFAULTS.max_age_days, selector: number(0, 365) },
         { name: "radius_km", default: DEFAULTS.radius_km, selector: number(0, 5000) },
         { name: "activity", default: DEFAULTS.activity, selector: { boolean: {} } },
+        { name: "heatmap", default: DEFAULTS.heatmap, selector: { boolean: {} } },
         { name: "refresh", default: DEFAULTS.refresh, selector: number(30, 86400) },
         { name: "height", selector: { text: {} } },
         { name: "entry_id", selector: { config_entry: { integration: "meshcore" } } },
@@ -191,6 +297,7 @@ class MeshcoreMapCard extends HTMLElement {
   setConfig(config) {
     this._config = { ...DEFAULTS, ...config };
     this._live = this._config.activity !== false;
+    this._heat = !!this._config.heatmap;
     this._age = Number(this._config.max_age_days) || 0;
     this._restart();
   }
@@ -240,10 +347,13 @@ class MeshcoreMapCard extends HTMLElement {
     if (this._unsub) this._unsub();
     this._unsub = undefined;
     if (this._resize) this._resize.disconnect();
-    if (this._map) this._map.remove();
-    this._resize = this._map = this._layer = undefined;
+    const map = this._map;
+    this._resize = this._map = this._layer = this._node = undefined;
+    if (map) map.remove(); // closes an open popup, which must not draw any more
     this._markers = new Map();
     this._links = new Map();
+    this._heatLines = new Map();
+    this._heatKey = undefined;
     this._built = false;
   }
 
@@ -252,7 +362,7 @@ class MeshcoreMapCard extends HTMLElement {
     this._built = true;
     // Home Assistant lets only administrators read the packet events: leave out the live view for everyone else.
     if (this._hass.user && !this._hass.user.is_admin) this._denied = true;
-    if (this._denied) this._live = false;
+    if (this._denied) this._live = this._heat = false;
     this._build();
     const mapEl = this._mapEl;
     const stale = () => !this._built || mapEl !== this._mapEl;
@@ -268,7 +378,9 @@ class MeshcoreMapCard extends HTMLElement {
         if (!document.hidden) this._load();
       }, sec * 1000);
       this._tick = setInterval(() => {
-        if (!document.hidden) this._drawRoutes();
+        if (document.hidden) return;
+        this._drawRoutes();
+        this._drawHeat();
       }, 2000);
       await this._subscribe(stale);
     } catch (err) {
@@ -300,6 +412,8 @@ class MeshcoreMapCard extends HTMLElement {
         font-size: 13px; cursor: pointer; }
       .chip[hidden] { display: none; }
       .chip[aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
+      .chip.mode[aria-pressed="false"] { opacity: .7; text-decoration: none; }
+      .chip.mode[aria-pressed="true"] { border-color: currentColor; }
       .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
       select[hidden] { display: none; }
       select { max-width: 180px; }
@@ -318,6 +432,12 @@ class MeshcoreMapCard extends HTMLElement {
       .item[aria-pressed="true"] { border-left-color: ${LIVE}; background: rgba(233,30,144,.12); }
       .item small { display: block; font-size: 12px; color: var(--secondary-text-color, #727272); }
       .item b { font-weight: 600; }
+      .hops { border-left: 3px solid ${LIVE}; border-bottom: 1px solid var(--divider-color, #ddd); padding: 8px 10px;
+        font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; background: rgba(233,30,144,.06); }
+      .hops ol { margin: 0; padding-left: 22px; }
+      .hops span { color: var(--secondary-text-color, #727272); }
+      .link { display: block; width: 100%; padding: 3px 0; border: 0; background: none; text-align: left; font: inherit;
+        color: var(--primary-color, #03a9f4); cursor: pointer; overflow-wrap: anywhere; }
       @container (max-width: 600px) {
         .body { flex-direction: column; }
         .log { flex: 0 0 32%; border-left: 0; border-top: 1px solid var(--divider-color, #ddd); }
@@ -346,7 +466,7 @@ class MeshcoreMapCard extends HTMLElement {
     this._chips = el("div", "bar");
     this._chips.style.padding = "0";
 
-    const live = el("button", "chip");
+    const live = el("button", "chip mode");
     live.hidden = !!this._denied;
     this._liveChip = live;
     const liveDot = el("span", "dot");
@@ -360,6 +480,21 @@ class MeshcoreMapCard extends HTMLElement {
       this._render();
       this._renderLog();
       this._drawRoutes();
+    };
+
+    const heat = el("button", "chip mode");
+    heat.hidden = !!this._denied;
+    this._heatChip = heat;
+    const heatDot = el("span", "dot");
+    heatDot.style.background = `linear-gradient(90deg, ${HEAT[0]}, ${HEAT[2]}, ${HEAT[4]})`;
+    heat.append(heatDot, t.heat);
+    heat.setAttribute("aria-pressed", String(this._heat));
+    heat.onclick = () => {
+      this._heat = !this._heat;
+      heat.setAttribute("aria-pressed", String(this._heat));
+      this._render();
+      this._drawRoutes();
+      this._drawHeat();
     };
 
     const age = el("select");
@@ -384,6 +519,7 @@ class MeshcoreMapCard extends HTMLElement {
       this._sel = undefined;
       this._renderLog();
       this._drawRoutes();
+      this._drawHeat();
       this._load();
     };
     this._renderCompanions();
@@ -406,7 +542,7 @@ class MeshcoreMapCard extends HTMLElement {
     const home = el("button", "chip", t.home);
     home.onclick = () => this._goHome();
 
-    bar.append(this._chips, live, this._companionEl, age, search, all, home);
+    bar.append(this._chips, live, heat, this._companionEl, age, search, all, home);
     this._mapEl = el("div", "map");
     this._logEl = el("div", "log");
     this._logEl.hidden = !this._live;
@@ -421,7 +557,8 @@ class MeshcoreMapCard extends HTMLElement {
     this._L = L;
     const { latitude, longitude } = this._hass.config;
     this._home = L.latLng(latitude, longitude);
-    this._map = L.map(this._mapEl, { preferCanvas: true }).setView(this._home, 11);
+    // The tolerance makes thin lines easier to hit.
+    this._map = L.map(this._mapEl, { renderer: L.canvas({ tolerance: 4 }) }).setView(this._home, 11);
     this._map.attributionControl.setPrefix(false);
     L.tileLayer(this._config.tile_url || OSM_URL, {
       attribution: this._config.tile_attribution || (this._config.tile_url ? "" : OSM_ATTRIBUTION),
@@ -549,6 +686,7 @@ class MeshcoreMapCard extends HTMLElement {
       // Names and positions may have changed.
       this._renderLog();
       this._drawRoutes();
+      this._drawHeat();
     } catch (err) {
       this._fail(err);
     }
@@ -617,20 +755,39 @@ class MeshcoreMapCard extends HTMLElement {
         m.setRadius(look.radius);
       } else {
         m = L.circleMarker([c.lat, c.lon], look).addTo(this._layer);
-        m.bindPopup(() => this._popup(m.contact));
+        m.bindPopup(() => this._popup(m.contact), { maxHeight: 260 });
+        m.on("popupopen popupclose", (ev) => {
+          this._node = ev.type === "popupopen" ? c.key : undefined;
+          this._drawRoutes();
+        });
         this._markers.set(c.key, m);
       }
       m.contact = c;
     }
 
     this._foot.className = "foot";
-    this._foot.textContent = t.status(
+    this._renderFoot();
+  }
+
+  _renderFoot() {
+    const t = this._t;
+    if (this._foot.className !== "foot" || !this._shown) return;
+    const status = t.status(
       this._shown.length,
       this._all.length,
       this._all.length - this._contacts.length,
-      this._live,
+      this._live && !this._heat,
       this._time(this._updated, { hour: "2-digit", minute: "2-digit" })
     );
+    if (!this._heat || this._focusKey) {
+      this._foot.textContent = status;
+      return;
+    }
+    const { packets, since } = traffic.sum(this._scope());
+    const heat = packets
+      ? t.heatStatus(this._heatLines.size, packets, since.toLocaleDateString(this._lang, { timeZone: "UTC" }))
+      : t.heatEmpty;
+    this._foot.textContent = `${heat} ${status}`;
   }
 
   // With a selected route, its nodes stand out and all others fade.
@@ -638,6 +795,16 @@ class MeshcoreMapCard extends HTMLElement {
     const on = focus && focus.has(c.key);
     const faded = focus && !on;
     const recent = c.heard >= Date.now() / 1000 - 86400;
+    if (this._heat && !focus) {
+      return {
+        radius: c.added ? 5 : 4,
+        color: c.added ? "#d32f2f" : "#ffffff",
+        weight: c.added ? 2 : 1,
+        opacity: 0.7,
+        fillColor: COLORS[c.type],
+        fillOpacity: recent ? 0.8 : 0.4,
+      };
+    }
     return {
       radius: c.added ? 9 : 7,
       color: c.added ? "#d32f2f" : "#ffffff",
@@ -648,15 +815,31 @@ class MeshcoreMapCard extends HTMLElement {
     };
   }
 
-  // Keys of the nodes on the selected route, or null if nothing is selected or the route has no known position.
-  _focus() {
-    if (!this._sel || !this._live || !this._placed) return null;
-    const a = this._log().find((x) => x.id === this._sel);
-    if (!a) {
+  // The routes to highlight: those of the selected packet, or those through the node whose popup is open.
+  // Returns null if there is nothing to highlight.
+  _chosen() {
+    if (!this._live || !this._placed) return null;
+    if (this._sel) {
+      const a = this._log().find((x) => x.id === this._sel);
+      if (a) return this._paths(a).map((path) => ({ a, path }));
       this._sel = undefined; // dropped from the list
-      return null;
     }
-    const keys = this._paths(a).flatMap((p) => this._points(a, p)).map((p) => p.key);
+    if (!this._node || this._heat) return null;
+    return this._through(this._node);
+  }
+
+  // All received ways, newest packet first, that start at a node or pass it.
+  _through(key) {
+    return this._log().flatMap((a) =>
+      this._paths(a)
+        .filter((path) => [this._origin(a), ...path.hashes.map((h) => this._hop(h))].some((c) => c && c.key === key))
+        .map((path) => ({ a, path }))
+    );
+  }
+
+  // Keys of the nodes on the highlighted routes, or null without any known position.
+  _focus() {
+    const keys = (this._chosen() || []).flatMap(({ a, path }) => this._points(a, path)).map((p) => p.key);
     return keys.length ? new Set(keys) : null;
   }
 
@@ -672,6 +855,22 @@ class MeshcoreMapCard extends HTMLElement {
     );
     if (c.hops >= 0) box.append(el("div", "", c.hops === 0 ? t.direct : t.away(c.hops)));
     box.append(el("div", "", `ID ${c.prefix}`));
+    if (!this._live) return box;
+    const packets = [...new Set(this._through(c.key).map((x) => x.a))];
+    if (!packets.length) return box;
+    box.append(el("div", "", t.involved(packets.length, this._log().length)));
+    for (const a of packets.slice(0, 5)) {
+      const from = this._origin(a);
+      const name = (from && from.name) || a.name;
+      const time = this._time(new Date(a.ts * 1000), { hour: "2-digit", minute: "2-digit" });
+      const b = el("button", "link", `${time} ${t.packets[a.type] || t.packet}${name ? `, ${name}` : ""}`);
+      b.onclick = () => {
+        if (this._sel !== a.id) this._select(a);
+        this._map.closePopup();
+        this._showSelected();
+      };
+      box.append(b);
+    }
     return box;
   }
 
@@ -684,11 +883,17 @@ class MeshcoreMapCard extends HTMLElement {
     } catch (err) {
       if (stale()) return;
       this._denied = true;
-      this._live = false;
-      this._liveChip.hidden = this._logEl.hidden = true;
+      this._live = this._heat = false;
+      this._liveChip.hidden = this._heatChip.hidden = this._logEl.hidden = true;
       this._render();
       this._drawRoutes();
+      this._drawHeat();
     }
+  }
+
+  // The companion this card is limited to, or "" for all.
+  _scope() {
+    return this._config.entry_id || this._entry;
   }
 
   _log() {
@@ -697,7 +902,7 @@ class MeshcoreMapCard extends HTMLElement {
 
   // The activity list is shared by all cards: use only what the configured or chosen companion received.
   _paths(a) {
-    const entry = this._config.entry_id || this._entry;
+    const entry = this._scope();
     return entry ? a.paths.filter((p) => p.entry === entry) : a.paths;
   }
 
@@ -753,11 +958,34 @@ class MeshcoreMapCard extends HTMLElement {
     }
     // With two cards on one page, each event arrives twice: count it once.
     if (!a.paths.some((x) => x.at === d.timestamp && x.entry === d.entry_id)) {
-      a.paths.push({ hashes, at: d.timestamp, entry: d.entry_id });
+      const path = { hashes, at: d.timestamp, entry: d.entry_id };
+      a.paths.push(path);
+      this._count(a, path);
     }
     if (!this._live) return;
     this._renderLog();
     this._drawRoutes();
+  }
+
+  // Count each link once per packet, no matter how many copies arrive. Links with an unknown node are left out.
+  _count(a, path) {
+    if (!this._placed) return;
+    const pts = this._points(a, path);
+    const links = pts
+      .slice(1)
+      .map((b, i) => (b.gap || b.key === pts[i].key ? "" : [short(pts[i].key), short(b.key)].sort().join("|")))
+      .filter(Boolean);
+    if (!links.length) return;
+    const counts = traffic.counts();
+    a.counted ||= {};
+    for (const companion of ["", path.entry]) {
+      const done = (a.counted[companion] ||= new Set());
+      for (const link of ["#", ...links]) {
+        if (done.has(link)) continue;
+        done.add(link);
+        if (counts) traffic.add(companion, link);
+      }
+    }
   }
 
   _origin(a) {
@@ -801,21 +1029,20 @@ class MeshcoreMapCard extends HTMLElement {
       if (!old || item.level > old.level) want.set(key, item);
     };
     if (this._live) {
-      for (const a of this._log()) {
-        const chosen = this._sel === a.id;
-        const age = now - a.last;
-        if (!chosen && (this._sel || age > KEEP)) continue;
-        const level = chosen || age < FRESH ? 2 : 1;
-        for (const path of this._paths(a)) {
-          const pts = this._points(a, path);
-          pts.forEach((b, i) => {
-            if (level === 2 && b.key !== "home") put(`o${b.key}`, { level, at: b.at });
-            if (!i) return;
-            const from = pts[i - 1];
-            const pair = [from.key, b.key].sort().join("|");
-            put(`${b.gap ? "g" : "l"}${pair}`, { level, line: [from.at, b.at], gap: b.gap });
-          });
-        }
+      // A selected packet without any known position still hides all other routes.
+      const chosen = focus || this._sel ? this._chosen() : null;
+      const recent = this._heat ? [] : this._log().filter((a) => now - a.last <= KEEP);
+      const ways = chosen || recent.flatMap((a) => this._paths(a).map((path) => ({ a, path })));
+      for (const { a, path } of ways) {
+        const level = chosen || now - a.last < FRESH ? 2 : 1;
+        const pts = this._points(a, path);
+        pts.forEach((b, i) => {
+          if (level === 2 && b.key !== "home") put(`o${b.key}`, { level, at: b.at });
+          if (!i) return;
+          const from = pts[i - 1];
+          const pair = [from.key, b.key].sort().join("|");
+          put(`${b.gap ? "g" : "l"}${pair}`, { level, line: [from.at, b.at], gap: b.gap });
+        });
       }
     }
     for (const [key, old] of this._links) {
@@ -842,6 +1069,56 @@ class MeshcoreMapCard extends HTMLElement {
     }
   }
 
+  _drawHeat() {
+    if (!this._map || !this._placed) return;
+    const on = this._heat && !this._focusKey; // a selected route has priority
+    const key = on ? [traffic.rev, this._scope(), this._updated.getTime()].join() : "";
+    if (key === this._heatKey) return;
+    this._heatKey = key;
+    const nodes = new Map(this._contacts.map((c) => [short(c.key), c]));
+    nodes.set("home", { name: this._t.home, lat: this._home.lat, lon: this._home.lng });
+    const links = on
+      ? [...traffic.sum(this._scope()).links]
+          .map(([link, n]) => ({ link, n, ends: link.split("|").map((k) => nodes.get(k)) }))
+          .filter((x) => x.ends.every(Boolean))
+          .sort((a, b) => b.n - a.n)
+      : [];
+    const keep = new Set(links.map((x) => x.link));
+    for (const [link, line] of this._heatLines) {
+      if (keep.has(link)) continue;
+      line.remove();
+      this._heatLines.delete(link);
+    }
+    const max = links.length ? links[0].n : 1;
+    for (const x of links) {
+      // Logarithmic, because the links next to your home are used far more often than all others.
+      const step = max > 1 ? Math.round((Math.log(x.n) / Math.log(max)) * (HEAT.length - 1)) : 0;
+      const style = { color: HEAT[step], weight: 2 + step * 1.5, opacity: 0.85 };
+      const at = x.ends.map((c) => [c.lat, c.lon]);
+      let line = this._heatLines.get(x.link);
+      if (line) line.setLatLngs(at).setStyle(style);
+      else {
+        line = this._L.polyline(at, style).addTo(this._map);
+        line.bindPopup(() => this._heatPopup(line.info));
+        this._heatLines.set(x.link, line);
+      }
+      line.info = x;
+      line.bringToBack(); // the last one, used least, ends up at the bottom
+    }
+    this._renderFoot();
+  }
+
+  _heatPopup({ ends: [a, b], n }) {
+    const km = this._map.distance([a.lat, a.lon], [b.lat, b.lon]) / 1000;
+    const box = el("span");
+    box.append(
+      el("b", "", `${a.name} – ${b.name}`),
+      el("div", "", this._t.heatLink(n)),
+      el("div", "", `${km.toLocaleString(this._lang, { maximumFractionDigits: 1 })} km`)
+    );
+    return box;
+  }
+
   _renderLog() {
     const t = this._t;
     const box = this._logEl;
@@ -854,7 +1131,7 @@ class MeshcoreMapCard extends HTMLElement {
     const top = box.scrollTop;
     const focus = this.shadowRoot.activeElement && this.shadowRoot.activeElement.dataset.id;
     box.replaceChildren(
-      ...log.map((a) => {
+      ...log.flatMap((a) => {
         const b = el("button", "item");
         b.dataset.id = a.id;
         b.setAttribute("aria-pressed", String(this._sel === a.id));
@@ -871,7 +1148,7 @@ class MeshcoreMapCard extends HTMLElement {
         const way = !a.flood ? t.viaUnknown : n ? t.via(n, (this._hop(last) || {}).name || last) : t.viaDirect;
         b.append(el("small", "", `${way}${paths.length > 1 ? t.copies(paths.length) : ""}`));
         b.onclick = () => this._select(a);
-        return b;
+        return this._sel === a.id && a.flood ? [b, this._hopList(a, best, new Set(paths.map((p) => p.hashes.join())).size)] : [b];
       })
     );
     box.scrollTop = top;
@@ -881,10 +1158,42 @@ class MeshcoreMapCard extends HTMLElement {
     }
   }
 
+  // Every hop of a way in order. The distance is the one from the previous node, if both positions are known.
+  _hopList(a, path, ways) {
+    const t = this._t;
+    const home = { name: t.home, lat: this._home.lat, lon: this._home.lng };
+    const placed = (c) => c && (c === home || this._placed.has(c));
+    let last;
+    const row = (tag, c, text) => {
+      const r = el(tag, "", c ? c.name : text);
+      if (placed(c) && placed(last)) {
+        const km = this._map.distance([last.lat, last.lon], [c.lat, c.lon]) / 1000;
+        r.append(el("span", "", ` ${km.toLocaleString(this._lang, { maximumFractionDigits: 1 })} km`));
+      }
+      last = c;
+      return r;
+    };
+    const box = el("div", "hops");
+    if (ways > 1) box.append(el("span", "", t.shortest(ways)));
+    box.append(row("div", this._origin(a), a.name || t.sender));
+    const list = el("ol");
+    list.append(...path.hashes.map((h) => row("li", this._hop(h), `? (${h})`)));
+    box.append(list, row("div", home));
+    return box;
+  }
+
+  _showSelected() {
+    const item = this._logEl.querySelector('.item[aria-pressed="true"]');
+    if (!item) return;
+    const list = this._logEl;
+    list.scrollTop += item.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  }
+
   _select(a) {
     this._sel = this._sel === a.id ? undefined : a.id;
     this._renderLog();
     this._drawRoutes();
+    this._drawHeat();
     if (!this._sel || !this._map) return;
     const pts = this._paths(a).flatMap((p) => this._points(a, p)).map((p) => p.at);
     if (pts.length) this._map.fitBounds(this._L.latLngBounds(pts), { padding: [40, 40], maxZoom: 14 });
