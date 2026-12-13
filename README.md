@@ -14,6 +14,7 @@ A Home Assistant dashboard card that shows your discovered [MeshCore](https://me
 - **Heatmap** of the most used links between nodes
 - **Filters** by node type and by when a node was last heard, plus a search by name or ID
 - **Details** for each node: type, distance from home, last heard, ID and the recent packets that passed it. While the details are open, the map highlights the routes of these packets.
+- **Screenshot mode** that hides your home before you share a picture
 - Light and dark mode, phone layout, English and German, visual editor
 
 ![One selected route in dark mode](images/route.png)
@@ -38,7 +39,7 @@ The **Contact Discovery Mode** of the integration can stay on **Data only**. It 
 ### Manual
 
 1. Copy `dist/meshcore-map-card.js` to `/config/www/`.
-2. Add `/local/meshcore-map-card.js?v=1.4.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
+2. Add `/local/meshcore-map-card.js?v=1.5.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
 
 ## Usage
 
@@ -86,6 +87,16 @@ Click **Heatmap** to color the links between nodes by how many packets used them
 - **It shows the ways to you**, not the traffic of the whole network. Links next to your home are therefore always the most used.
 - Links with an unknown or ambiguous node in between are left out.
 
+### Screenshot mode
+
+Click **Screenshot mode** before you take a picture for others. Until you click it again or reload the page, the card hides:
+
+- your home, the last part of all routes, and all nodes in a circle of 5 km radius around your home. The circle is shifted by a random distance, so your home is not in the middle of the gap.
+- your companions and all nodes without a position, whose names could tell where they are
+- distances from home, the last repeater before you, red rings, message texts and channel names
+
+The map also moves away from your home. **The area stays recognizable:** the visible nodes and routes still show roughly which city you are in. Check the picture before you share it, for example for your own nodes outside the circle, and crop the rest of Home Assistant with your user name.
+
 ## Good to know
 
 - **You see what your companion hears**, not the whole network.
@@ -106,7 +117,7 @@ Click **Heatmap** to color the links between nodes by how many packets used them
 
 - The card only reads from Home Assistant. It sends nothing over the mesh and uploads no node data.
 - Your browser loads the map tiles from OpenStreetMap and the [Leaflet](https://leafletjs.com) library from jsDelivr. Both see your IP address. OpenStreetMap also sees the map section you look at and the address of your Home Assistant, because it rejects requests without a referrer.
-- A screenshot of the card shows your home location and the positions of other people's nodes.
+- A screenshot of the card shows your home location. Use the [screenshot mode](#screenshot-mode) to hide it. The positions of other people's nodes stay visible.
 
 ## Development
 
@@ -116,7 +127,7 @@ There is no build step. `demo/` runs the card with invented nodes:
 python3 -m http.server 8000
 ```
 
-Then open `http://localhost:8000/demo/`. Add `?dark`, `?lang=de`, `?user`, `?two` (two companions), `?heat` or `?select` to try variants. To add a language, copy the block `en` in `STRINGS`.
+Then open `http://localhost:8000/demo/`. Add `?dark`, `?lang=de`, `?user`, `?two` (two companions), `?heat`, `?private` or `?select` to try variants. To add a language, copy the block `en` in `STRINGS`.
 
 ## Deutsch
 

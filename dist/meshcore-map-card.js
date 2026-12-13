@@ -4,7 +4,7 @@
  * Data: the action meshcore.get_contacts and the event meshcore_raw_event. The card never transmits.
  * MIT License. Options: see README.md
  */
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const LEAFLET = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/";
 const JS_SRI = "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH";
 const CSS_SRI = "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H";
@@ -20,6 +20,7 @@ const KEEP = 300; // seconds until a route disappears
 const MAX_LOG = 100;
 const HEAT = ["#3b82c4", "#2bb5a0", "#f2c230", "#f07f1d", "#d7191c"]; // rarely to often used
 const HEAT_DAYS = 7;
+const ZONE_KM = 5; // screenshot mode hides everything this close to home
 
 const STRINGS = {
   en: {
@@ -40,6 +41,9 @@ const STRINGS = {
     showAll: "Show all",
     home: "Home",
     live: "Live",
+    private: "Screenshot mode",
+    privateStatus: "Screenshot mode: home and its surroundings are hidden.",
+    hidden: "hidden",
     heat: "Heatmap",
     heatEmpty: "Heatmap: no data yet. It collects while the card is open.",
     heatStatus: (links, packets, since) =>
@@ -97,6 +101,9 @@ const STRINGS = {
     showAll: "Alles zeigen",
     home: "Zuhause",
     live: "Live",
+    private: "Vorführmodus",
+    privateStatus: "Vorführmodus: Zuhause und Umgebung sind ausgeblendet.",
+    hidden: "verborgen",
     heat: "Heatmap",
     heatEmpty: "Heatmap: noch keine Daten. Sie sammelt, solange die Karte offen ist.",
     heatStatus: (links, packets, since) =>
@@ -225,6 +232,27 @@ window.addEventListener("storage", (ev) => {
 });
 window.addEventListener("pagehide", () => traffic.save());
 
+// Screenshot mode hides a circle that contains your home, but not in its center: the center of the gap would give it
+// away. The shift is random, but stays the same in this browser. Otherwise, several screenshots would reveal the middle.
+let shift;
+function zoneShift() {
+  const key = "meshcore-map-card-shift";
+  try {
+    shift ||= JSON.parse(localStorage.getItem(key));
+  } catch (err) {
+    // Not available or damaged: take a new one.
+  }
+  if (!shift || !Number.isFinite(shift.angle) || !(shift.part >= 0.3 && shift.part <= 0.6)) {
+    shift = { angle: Math.random() * 2 * Math.PI, part: 0.3 + Math.random() * 0.3 };
+    try {
+      localStorage.setItem(key, JSON.stringify(shift));
+    } catch (err) {
+      // Keep it for this page only.
+    }
+  }
+  return shift;
+}
+
 const short = (key) => (key === "home" ? key : key.slice(0, 8));
 
 let leafletPromise;
@@ -269,6 +297,7 @@ class MeshcoreMapCard extends HTMLElement {
     this._hidden = new Set();
     this._markers = new Map();
     this._query = "";
+    this._private = false;
     this._entry = ""; // chosen on the card, empty = all companions
     this._companions = [];
   }
@@ -540,9 +569,28 @@ class MeshcoreMapCard extends HTMLElement {
     const all = el("button", "chip", t.showAll);
     all.onclick = () => this._fit(this._shown || []);
     const home = el("button", "chip", t.home);
+    home.hidden = this._private;
     home.onclick = () => this._goHome();
 
-    bar.append(this._chips, live, heat, this._companionEl, age, search, all, home);
+    const hide = el("button", "chip mode", t.private);
+    hide.setAttribute("aria-pressed", String(this._private));
+    hide.onclick = () => {
+      this._private = !this._private;
+      hide.setAttribute("aria-pressed", String(this._private));
+      home.hidden = this._private;
+      this._sel = undefined;
+      if (!this._map) return;
+      this._map.closePopup();
+      this._showHome();
+      this._goHome();
+      this._renderCompanions();
+      this._render();
+      this._renderLog();
+      this._drawRoutes();
+      this._drawHeat();
+    };
+
+    bar.append(this._chips, live, heat, this._companionEl, age, search, all, home, hide);
     this._mapEl = el("div", "map");
     this._logEl = el("div", "log");
     this._logEl.hidden = !this._live;
@@ -569,20 +617,47 @@ class MeshcoreMapCard extends HTMLElement {
     this._map.createPane("routes").style.zIndex = 390;
     this._routes = L.canvas({ pane: "routes" });
     this._layer = L.layerGroup().addTo(this._map);
-    L.marker(this._home, {
+    this._homeMarker = L.marker(this._home, {
       icon: L.divIcon({ className: "", html: '<div class="home"></div>', iconSize: [14, 14] }),
       title: this._t.home,
-    }).addTo(this._map);
+    });
+    this._showHome();
     this._resize = new ResizeObserver(() => this._map && this._map.invalidateSize());
     this._resize.observe(this._mapEl);
     this._goHome();
   }
 
+  _showHome() {
+    if (this._private) this._homeMarker.remove();
+    else this._homeMarker.addTo(this._map);
+  }
+
+  // A point at a distance from home, in the random direction of the screenshot mode.
+  _beside(km) {
+    const { angle } = zoneShift();
+    const { lat, lng } = this._home;
+    return this._L.latLng(
+      lat + (Math.cos(angle) * km) / 111.2,
+      lng + (Math.sin(angle) * km) / (111.2 * Math.cos((lat * Math.PI) / 180))
+    );
+  }
+
+  // Screenshot mode hides nodes close to home, your own devices, and nodes without a position: their names may tell it.
+  _secret(c) {
+    if (!this._private) return false;
+    return (
+      !this._placed.has(c) ||
+      this._beside(ZONE_KM * zoneShift().part).distanceTo([c.lat, c.lon]) <= ZONE_KM * 1000 ||
+      this._companions.some((x) => x.name === c.name)
+    );
+  }
+
   _goHome() {
     if (!this._map) return;
     const km = Number(this._config.radius_km) || 0;
-    if (km > 0) this._map.fitBounds(this._home.toBounds(km * 2000), { animate: false });
-    else this._map.setView(this._home, 11);
+    const center = this._private ? this._beside((km || 15) * 0.35) : this._home;
+    if (km > 0) this._map.fitBounds(center.toBounds(km * 2000), { animate: false });
+    else this._map.setView(center, 11);
   }
 
   _fit(list) {
@@ -610,7 +685,8 @@ class MeshcoreMapCard extends HTMLElement {
 
   _renderCompanions() {
     const box = this._companionEl;
-    const list = [{ id: "", name: this._t.allCompanions }, ...this._companions];
+    const named = this._companions.map((c, i) => (this._private ? { id: c.id, name: `${this._t.companion} ${i + 1}` } : c));
+    const list = [{ id: "", name: this._t.allCompanions }, ...named];
     box.hidden = !!this._config.entry_id || this._companions.length < 2;
     // Rebuild only after a change, so that an open list stays open.
     const key = JSON.stringify(list);
@@ -715,7 +791,7 @@ class MeshcoreMapCard extends HTMLElement {
     const min = this._age ? Date.now() / 1000 - this._age * 86400 : 0;
     const q = this._query;
     const base = this._contacts.filter(
-      (c) => c.heard >= min && (!q || c.name.toLowerCase().includes(q) || c.prefix.startsWith(q))
+      (c) => !this._secret(c) && c.heard >= min && (!q || c.name.toLowerCase().includes(q) || c.prefix.startsWith(q))
     );
 
     const counts = {};
@@ -779,15 +855,16 @@ class MeshcoreMapCard extends HTMLElement {
       this._live && !this._heat,
       this._time(this._updated, { hour: "2-digit", minute: "2-digit" })
     );
+    const note = this._private ? `${t.privateStatus} ` : "";
     if (!this._heat || this._focusKey) {
-      this._foot.textContent = status;
+      this._foot.textContent = note + status;
       return;
     }
     const { packets, since } = traffic.sum(this._scope());
     const heat = packets
       ? t.heatStatus(this._heatLines.size, packets, since.toLocaleDateString(this._lang, { timeZone: "UTC" }))
       : t.heatEmpty;
-    this._foot.textContent = `${heat} ${status}`;
+    this._foot.textContent = `${note}${heat} ${status}`;
   }
 
   // With a selected route, its nodes stand out and all others fade.
@@ -795,20 +872,21 @@ class MeshcoreMapCard extends HTMLElement {
     const on = focus && focus.has(c.key);
     const faded = focus && !on;
     const recent = c.heard >= Date.now() / 1000 - 86400;
+    const added = c.added && !this._private;
     if (this._heat && !focus) {
       return {
-        radius: c.added ? 5 : 4,
-        color: c.added ? "#d32f2f" : "#ffffff",
-        weight: c.added ? 2 : 1,
+        radius: added ? 5 : 4,
+        color: added ? "#d32f2f" : "#ffffff",
+        weight: added ? 2 : 1,
         opacity: 0.7,
         fillColor: COLORS[c.type],
         fillOpacity: recent ? 0.8 : 0.4,
       };
     }
     return {
-      radius: c.added ? 9 : 7,
-      color: c.added ? "#d32f2f" : "#ffffff",
-      weight: c.added ? 3 : 1.5,
+      radius: added ? 9 : 7,
+      color: added ? "#d32f2f" : "#ffffff",
+      weight: added ? 3 : 1.5,
       opacity: faded ? 0.25 : 1,
       fillColor: COLORS[c.type],
       fillOpacity: faded ? 0.15 : on || recent ? 0.95 : 0.5,
@@ -849,19 +927,18 @@ class MeshcoreMapCard extends HTMLElement {
     const box = el("span");
     box.append(
       el("b", "", c.name),
-      el("div", "", `${t.type[c.type]}${c.added ? `, ${t.added}` : ""}`),
-      el("div", "", t.distance(km)),
-      el("div", "", t.lastHeard(c.heard ? this._ago(c.heard) : t.unknown))
+      el("div", "", `${t.type[c.type]}${c.added && !this._private ? `, ${t.added}` : ""}`)
     );
-    if (c.hops >= 0) box.append(el("div", "", c.hops === 0 ? t.direct : t.away(c.hops)));
+    if (!this._private) box.append(el("div", "", t.distance(km)));
+    box.append(el("div", "", t.lastHeard(c.heard ? this._ago(c.heard) : t.unknown)));
+    if (c.hops >= 0 && !this._private) box.append(el("div", "", c.hops === 0 ? t.direct : t.away(c.hops)));
     box.append(el("div", "", `ID ${c.prefix}`));
     if (!this._live) return box;
     const packets = [...new Set(this._through(c.key).map((x) => x.a))];
     if (!packets.length) return box;
     box.append(el("div", "", t.involved(packets.length, this._log().length)));
     for (const a of packets.slice(0, 5)) {
-      const from = this._origin(a);
-      const name = (from && from.name) || a.name;
+      const name = this._sender(a);
       const time = this._time(new Date(a.ts * 1000), { hour: "2-digit", minute: "2-digit" });
       const b = el("button", "link", `${time} ${t.packets[a.type] || t.packet}${name ? `, ${name}` : ""}`);
       b.onclick = () => {
@@ -970,7 +1047,7 @@ class MeshcoreMapCard extends HTMLElement {
   // Count each link once per packet, no matter how many copies arrive. Links with an unknown node are left out.
   _count(a, path) {
     if (!this._placed) return;
-    const pts = this._points(a, path);
+    const pts = this._points(a, path, true);
     const links = pts
       .slice(1)
       .map((b, i) => (b.gap || b.key === pts[i].key ? "" : [short(pts[i].key), short(b.key)].sort().join("|")))
@@ -995,18 +1072,26 @@ class MeshcoreMapCard extends HTMLElement {
     return hits.length === 1 ? hits[0] : undefined;
   }
 
+  // Name to show as the sender. Screenshot mode shows only nodes that are on the map.
+  _sender(a) {
+    const from = this._origin(a);
+    if (this._private) return from && !this._secret(from) ? from.name : "";
+    return (from && from.name) || a.name;
+  }
+
   // Known points of a route. gap: at least one node without a known position lies in between.
-  _points(a, path) {
+  // all: include what the screenshot mode hides.
+  _points(a, path, all) {
     if (!a.flood) return [];
     const pts = [];
     let gap = false;
     for (const c of [this._origin(a), ...path.hashes.map((h) => this._hop(h))]) {
-      if (c && this._placed.has(c)) {
+      if (c && this._placed.has(c) && (all || !this._secret(c))) {
         pts.push({ key: c.key, at: [c.lat, c.lon], gap });
         gap = false;
       } else if (pts.length) gap = true;
     }
-    if (pts.length) pts.push({ key: "home", at: this._home, gap });
+    if (pts.length && (all || !this._private)) pts.push({ key: "home", at: this._home, gap });
     return pts;
   }
 
@@ -1072,11 +1157,11 @@ class MeshcoreMapCard extends HTMLElement {
   _drawHeat() {
     if (!this._map || !this._placed) return;
     const on = this._heat && !this._focusKey; // a selected route has priority
-    const key = on ? [traffic.rev, this._scope(), this._updated.getTime()].join() : "";
+    const key = on ? [traffic.rev, this._scope(), this._updated.getTime(), this._private].join() : "";
     if (key === this._heatKey) return;
     this._heatKey = key;
-    const nodes = new Map(this._contacts.map((c) => [short(c.key), c]));
-    nodes.set("home", { name: this._t.home, lat: this._home.lat, lon: this._home.lng });
+    const nodes = new Map(this._contacts.filter((c) => !this._secret(c)).map((c) => [short(c.key), c]));
+    if (!this._private) nodes.set("home", { name: this._t.home, lat: this._home.lat, lon: this._home.lng });
     const links = on
       ? [...traffic.sum(this._scope()).links]
           .map(([link, n]) => ({ link, n, ends: link.split("|").map((k) => nodes.get(k)) }))
@@ -1136,16 +1221,21 @@ class MeshcoreMapCard extends HTMLElement {
         b.dataset.id = a.id;
         b.setAttribute("aria-pressed", String(this._sel === a.id));
         const kind = t.packets[a.type] || t.packet;
-        b.append(el("small", "", `${this._time(new Date(a.ts * 1000))} ${kind}${a.channel ? t.inChannel(a.channel) : ""}`));
-        const from = this._origin(a);
-        const name = (from && from.name) || a.name || (a.key ? t.newNode(a.key.slice(0, 6)) : "");
+        b.append(el("small", "", `${this._time(new Date(a.ts * 1000))} ${kind}${a.channel && !this._private ? t.inChannel(a.channel) : ""}`));
+        const name = this._sender(a) || (a.key && !this._private && !this._origin(a) ? t.newNode(a.key.slice(0, 6)) : "");
         if (name) b.append(el("b", "", name));
-        if (a.text) b.append(el("div", "", a.text));
+        if (a.text && !this._private) b.append(el("div", "", a.text));
         const paths = this._paths(a);
         const best = paths.reduce((x, y) => (y.hashes.length < x.hashes.length ? y : x));
         const n = best.hashes.length;
         const last = n ? best.hashes[n - 1] : "";
-        const way = !a.flood ? t.viaUnknown : n ? t.via(n, (this._hop(last) || {}).name || last) : t.viaDirect;
+        const way = !a.flood
+          ? t.viaUnknown
+          : !n
+            ? t.viaDirect
+            : this._private
+              ? t.away(n)
+              : t.via(n, (this._hop(last) || {}).name || last);
         b.append(el("small", "", `${way}${paths.length > 1 ? t.copies(paths.length) : ""}`));
         b.onclick = () => this._select(a);
         return this._sel === a.id && a.flood ? [b, this._hopList(a, best, new Set(paths.map((p) => p.hashes.join())).size)] : [b];
@@ -1165,6 +1255,10 @@ class MeshcoreMapCard extends HTMLElement {
     const placed = (c) => c && (c === home || this._placed.has(c));
     let last;
     const row = (tag, c, text) => {
+      if (this._private && (!c || this._secret(c))) {
+        last = undefined;
+        return el(tag, "", t.hidden);
+      }
       const r = el(tag, "", c ? c.name : text);
       if (placed(c) && placed(last)) {
         const km = this._map.distance([last.lat, last.lon], [c.lat, c.lon]) / 1000;
@@ -1178,7 +1272,8 @@ class MeshcoreMapCard extends HTMLElement {
     box.append(row("div", this._origin(a), a.name || t.sender));
     const list = el("ol");
     list.append(...path.hashes.map((h) => row("li", this._hop(h), `? (${h})`)));
-    box.append(list, row("div", home));
+    box.append(list);
+    if (!this._private) box.append(row("div", home));
     return box;
   }
 

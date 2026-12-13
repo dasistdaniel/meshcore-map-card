@@ -2,7 +2,7 @@
 <!--
   Demo with invented nodes, no Home Assistant needed. From the repository root:
     python3 -m http.server 8000     then open http://localhost:8000/demo/
-  URL options: ?lang=de  ?dark  ?user (not an administrator)  ?two (two companions)  ?heat (heatmap)  ?select (opens one route)
+  URL options: ?lang=de  ?dark  ?user (not an administrator)  ?two (two companions)  ?heat (heatmap)  ?private (screenshot mode)  ?select (opens one route)
 -->
 <html lang="en">
 <meta charset="utf-8">
@@ -114,5 +114,9 @@
   };
   document.getElementById("host").append(card);
   window.card = card;
+  if (q.has("private")) {
+    const button = () => [...card.shadowRoot.querySelectorAll(".chip")].find((b) => b.textContent === card._t.private);
+    const timer = setInterval(() => card._shown && (clearInterval(timer), button().click()), 100);
+  }
 </script>
 </html>
