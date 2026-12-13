@@ -92,7 +92,7 @@
     themes: { darkMode: dark },
     services: { meshcore: { get_contacts: {} } },
     callWS: async (msg) => {
-      if (msg.type === "config_entries/get") return entries.map((entry_id) => ({ entry_id, state: "loaded" }));
+      if (msg.type === "config_entries/get") return entries.map((entry_id) => ({ entry_id, state: "loaded", title: `MeshCore Node ${entry_id}` }));
       const id = msg.service_data.entry_id;
       if (id === "broken") return { response: { contacts: [], error: "no_coordinator" } };
       return { response: { contacts: !q.has("two") ? contacts : id === "demo" ? contacts.slice(0, 60) : contacts.slice(30) } };
@@ -105,7 +105,7 @@
           callback(event);
           if (q.has("two")) callback({ data: { ...event.data, entry_id: "demo2" } });
         }
-        if (q.has("select")) card.shadowRoot.querySelectorAll(".item")[2].click();
+        if (q.has("select")) card.shadowRoot.querySelector(".item").click();
         const timer = setInterval(() => callback(packet()), 4000);
         return () => clearInterval(timer);
       },

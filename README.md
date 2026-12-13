@@ -10,7 +10,7 @@ A Home Assistant dashboard card that shows your discovered [MeshCore](https://me
 
 - **All discovered nodes** that advertise a position: repeaters, clients, room servers and sensors
 - **Live routes**: when your companion hears a packet, the card draws the repeaters it travelled through
-- **Activity list** with time, packet type, hops and, where readable, sender and text. Click an entry to see only its route.
+- **Activity list** with time, packet type, hops and, where readable, sender and text. Click an entry to highlight its route and fade all other nodes. Click it again to go back.
 - **Filters** by node type and by when a node was last heard, plus a search by name or ID
 - **Details** for each node: type, distance from home, last heard, ID
 - Light and dark mode, phone layout, English and German, visual editor
@@ -35,7 +35,7 @@ The **Contact Discovery Mode** of the integration can stay on **Data only**. It 
 ### Manual
 
 1. Copy `dist/meshcore-map-card.js` to `/config/www/`.
-2. Add `/local/meshcore-map-card.js?v=1.2.1` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
+2. Add `/local/meshcore-map-card.js?v=1.3.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
 
 ## Usage
 
@@ -76,7 +76,7 @@ All options are optional.
 ## Good to know
 
 - **You see what your companion hears**, not the whole network.
-- **Several companions** are combined: each node and each packet appears once. All routes end at your home location, even if a companion is somewhere else. To see only one companion, choose it in the editor.
+- **Several companions** are combined: each node and each packet appears once. All routes end at your home location, even if a companion is somewhere else. To see only one companion, choose it in the list above the map. The choice applies to you only, until you reload the page. The option `entry_id` sets it permanently for everyone and hides the list.
 - **Live traffic is for administrators only.** Home Assistant does not let other users read these events. They see the map with all nodes, without the live list.
 - **Packets identify repeaters by a short hash.** With 1-byte hashes, several repeaters can share one. The card then leaves the hop open instead of guessing.
 - **The activity list starts empty** when you load the page and keeps the last 100 packets.

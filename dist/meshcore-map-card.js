@@ -4,7 +4,7 @@
  * Data: the action meshcore.get_contacts and the event meshcore_raw_event. The card never transmits.
  * MIT License. Options: see README.md
  */
-const VERSION = "1.2.1";
+const VERSION = "1.3.0";
 const LEAFLET = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/";
 const JS_SRI = "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH";
 const CSS_SRI = "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H";
@@ -32,6 +32,8 @@ const STRINGS = {
     days: (n) => `${n} days`,
     all: "All",
     heardFilter: "Last heard",
+    companion: "MeshCore companion",
+    allCompanions: "All companions",
     search: "Search nodes",
     showAll: "Show all",
     home: "Home",
@@ -78,6 +80,8 @@ const STRINGS = {
     days: (n) => `${n} Tage`,
     all: "Alle",
     heardFilter: "Zuletzt gehört",
+    companion: "MeshCore-Gerät",
+    allCompanions: "Alle Geräte",
     search: "Knoten suchen",
     showAll: "Alles zeigen",
     home: "Zuhause",
@@ -160,6 +164,8 @@ class MeshcoreMapCard extends HTMLElement {
     this._hidden = new Set();
     this._markers = new Map();
     this._query = "";
+    this._entry = ""; // chosen on the card, empty = all companions
+    this._companions = [];
   }
 
   static getStubConfig() {
@@ -264,8 +270,6 @@ class MeshcoreMapCard extends HTMLElement {
       this._tick = setInterval(() => {
         if (!document.hidden) this._drawRoutes();
       }, 2000);
-      this._renderLog();
-      this._drawRoutes();
       await this._subscribe(stale);
     } catch (err) {
       if (!stale()) this._fail(err);
@@ -297,6 +301,8 @@ class MeshcoreMapCard extends HTMLElement {
       .chip[hidden] { display: none; }
       .chip[aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
       .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+      select[hidden] { display: none; }
+      select { max-width: 180px; }
       select, input { height: 32px; box-sizing: border-box; border: 1px solid var(--divider-color, #ddd);
         border-radius: 8px; padding: 0 8px; background: var(--card-background-color, #fff); color: inherit;
         font: inherit; font-size: 13px; }
@@ -371,6 +377,17 @@ class MeshcoreMapCard extends HTMLElement {
       this._render();
     };
 
+    this._companionEl = el("select");
+    this._companionEl.setAttribute("aria-label", t.companion);
+    this._companionEl.onchange = () => {
+      this._entry = this._companionEl.value;
+      this._sel = undefined;
+      this._renderLog();
+      this._drawRoutes();
+      this._load();
+    };
+    this._renderCompanions();
+
     const search = el("input");
     search.type = "search";
     search.placeholder = t.search;
@@ -389,7 +406,7 @@ class MeshcoreMapCard extends HTMLElement {
     const home = el("button", "chip", t.home);
     home.onclick = () => this._goHome();
 
-    bar.append(this._chips, live, age, search, all, home);
+    bar.append(this._chips, live, this._companionEl, age, search, all, home);
     this._mapEl = el("div", "map");
     this._logEl = el("div", "log");
     this._logEl.hidden = !this._live;
@@ -436,17 +453,41 @@ class MeshcoreMapCard extends HTMLElement {
     this._map.fitBounds(this._L.latLngBounds(list.map((c) => [c.lat, c.lon])), { padding: [30, 30], maxZoom: 15 });
   }
 
-  // The companions to read: the configured one, or all that are connected.
+  // The companions to read: the configured one, the one chosen on the card, or all that are connected.
   async _entries() {
     if (this._config.entry_id) return [this._config.entry_id];
     try {
       const entries = await this._hass.callWS({ type: "config_entries/get", domain: "meshcore" });
-      const ids = entries.filter((e) => e.state === "loaded").map((e) => e.entry_id);
-      if (ids.length) return ids;
+      this._companions = entries
+        .filter((e) => e.state === "loaded")
+        .map((e) => ({ id: e.entry_id, name: String(e.title || e.entry_id).replace(/^MeshCore Node /, "") }));
     } catch (err) {
-      // Fall through: without an entry, the integration picks one itself.
+      this._companions = [];
     }
-    return [undefined];
+    if (!this._companions.some((c) => c.id === this._entry)) this._entry = "";
+    this._renderCompanions();
+    if (this._entry) return [this._entry];
+    // Without an entry, the integration picks one itself.
+    return this._companions.length ? this._companions.map((c) => c.id) : [undefined];
+  }
+
+  _renderCompanions() {
+    const box = this._companionEl;
+    const list = [{ id: "", name: this._t.allCompanions }, ...this._companions];
+    box.hidden = !!this._config.entry_id || this._companions.length < 2;
+    // Rebuild only after a change, so that an open list stays open.
+    const key = JSON.stringify(list);
+    if (box.dataset.key !== key) {
+      box.dataset.key = key;
+      box.replaceChildren(
+        ...list.map((c) => {
+          const o = el("option", "", c.name);
+          o.value = c.id;
+          return o;
+        })
+      );
+    }
+    box.value = this._entry;
   }
 
   async _contactsOf(id) {
@@ -466,7 +507,10 @@ class MeshcoreMapCard extends HTMLElement {
     try {
       const services = this._hass.services;
       if (services && !(services.meshcore && services.meshcore.get_contacts)) throw new Error(this._t.noAction);
-      const lists = await Promise.allSettled((await this._entries()).map((id) => this._contactsOf(id)));
+      const ids = await this._entries();
+      const entry = this._entry;
+      const lists = await Promise.allSettled(ids.map((id) => this._contactsOf(id)));
+      if (entry !== this._entry) return; // another companion was chosen in the meantime
       const read = lists.filter((r) => r.status === "fulfilled");
       if (!read.length) throw lists[0].reason;
       const nodes = new Map();
@@ -502,6 +546,9 @@ class MeshcoreMapCard extends HTMLElement {
       this._render();
       if (!this._fitted && !(Number(this._config.radius_km) > 0)) this._fit(this._shown);
       this._fitted = true;
+      // Names and positions may have changed.
+      this._renderLog();
+      this._drawRoutes();
     } catch (err) {
       this._fail(err);
     }
@@ -560,15 +607,9 @@ class MeshcoreMapCard extends HTMLElement {
         this._markers.delete(key);
       }
     }
-    const day = Date.now() / 1000 - 86400;
+    const focus = this._focus();
     for (const c of this._shown) {
-      const look = {
-        radius: c.added ? 9 : 7,
-        color: c.added ? "#d32f2f" : "#ffffff",
-        weight: c.added ? 3 : 1.5,
-        fillColor: COLORS[c.type],
-        fillOpacity: c.heard >= day ? 0.95 : 0.5,
-      };
+      const look = this._look(c, focus);
       let m = this._markers.get(c.key);
       if (m) {
         m.setLatLng([c.lat, c.lon]);
@@ -590,6 +631,33 @@ class MeshcoreMapCard extends HTMLElement {
       this._live,
       this._time(this._updated, { hour: "2-digit", minute: "2-digit" })
     );
+  }
+
+  // With a selected route, its nodes stand out and all others fade.
+  _look(c, focus) {
+    const on = focus && focus.has(c.key);
+    const faded = focus && !on;
+    const recent = c.heard >= Date.now() / 1000 - 86400;
+    return {
+      radius: c.added ? 9 : 7,
+      color: c.added ? "#d32f2f" : "#ffffff",
+      weight: c.added ? 3 : 1.5,
+      opacity: faded ? 0.25 : 1,
+      fillColor: COLORS[c.type],
+      fillOpacity: faded ? 0.15 : on || recent ? 0.95 : 0.5,
+    };
+  }
+
+  // Keys of the nodes on the selected route, or null if nothing is selected or the route has no known position.
+  _focus() {
+    if (!this._sel || !this._live || !this._placed) return null;
+    const a = this._log().find((x) => x.id === this._sel);
+    if (!a) {
+      this._sel = undefined; // dropped from the list
+      return null;
+    }
+    const keys = this._paths(a).flatMap((p) => this._points(a, p)).map((p) => p.key);
+    return keys.length ? new Set(keys) : null;
   }
 
   _popup(c) {
@@ -627,9 +695,9 @@ class MeshcoreMapCard extends HTMLElement {
     return activity.filter((a) => this._paths(a).length);
   }
 
-  // The activity list is shared by all cards: use only what the configured companion received.
+  // The activity list is shared by all cards: use only what the configured or chosen companion received.
   _paths(a) {
-    const entry = this._config.entry_id;
+    const entry = this._config.entry_id || this._entry;
     return entry ? a.paths.filter((p) => p.entry === entry) : a.paths;
   }
 
@@ -663,10 +731,10 @@ class MeshcoreMapCard extends HTMLElement {
         a.key = String(p.pkt_payload || "").slice(0, 64).toLowerCase();
         const known = this._all.find((c) => c.key === a.key);
         if (known) known.heard = now;
-        else if (!this._reload) {
+        else if (!this._reload && (!this._entry || d.entry_id === this._entry)) {
           this._reload = setTimeout(() => {
             this._reload = undefined;
-            this._load().then(() => this._renderLog());
+            this._load();
           }, 10000);
         }
       }
@@ -718,6 +786,15 @@ class MeshcoreMapCard extends HTMLElement {
     if (!this._map || !this._placed) return;
     const L = this._L;
     const now = Date.now() / 1000;
+    const focus = this._focus();
+    const focusKey = focus ? [...focus].sort().join() : "";
+    if (focusKey !== this._focusKey) {
+      this._focusKey = focusKey;
+      for (const m of this._markers.values()) {
+        m.setStyle(this._look(m.contact, focus));
+        if (focus && focus.has(m.contact.key)) m.bringToFront();
+      }
+    }
     const want = new Map();
     const put = (key, item) => {
       const old = want.get(key);
