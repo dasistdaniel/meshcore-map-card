@@ -1,0 +1,106 @@
+<!doctype html>
+<!--
+  Demo with invented nodes, no Home Assistant needed. From the repository root:
+    python3 -m http.server 8000     then open http://localhost:8000/demo/
+  URL options: ?lang=de  ?dark  ?user (not an administrator)  ?select (opens one route)
+-->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>MeshCore Map Card demo</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: Roboto, system-ui, sans-serif; }
+  #host { height: 100%; }
+</style>
+<div id="host"></div>
+<script type="module">
+  import "../dist/meshcore-map-card.js";
+  const q = new URLSearchParams(location.search);
+  customElements.define("ha-card", class extends HTMLElement {});
+
+  // Repeatable pseudo random numbers, so that the demo always looks the same.
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const hex = (n) => Array.from({ length: n }, () => Math.floor(rnd() * 16).toString(16)).join("");
+  const home = { latitude: 51.534, longitude: 9.935 };
+  const now = Math.floor(Date.now() / 1000);
+  const places = ["Hilltop", "Tower", "Mill", "Forest", "Harbour", "Castle", "Quarry", "Station", "Orchard", "Bridge"];
+  const contacts = Array.from({ length: 90 }, (_, i) => {
+    const key = hex(64);
+    const type = i % 11 === 5 ? 3 : i % 6 === 4 ? 1 : 2;
+    const far = 0.04 + rnd() * 0.3;
+    const turn = rnd() * Math.PI * 2;
+    const blank = i % 15 === 14;
+    return {
+      public_key: key,
+      pubkey_prefix: key.slice(0, 12),
+      adv_name: `${places[i % 10]} ${["Repeater", "Client", "Room"][type === 2 ? 0 : type === 1 ? 1 : 2]} ${i + 1}`,
+      type,
+      adv_lat: blank ? 0 : home.latitude + Math.sin(turn) * far,
+      adv_lon: blank ? 0 : home.longitude + Math.cos(turn) * far * 1.6,
+      lastmod: now - Math.floor(rnd() * rnd() * 9 * 86400),
+      last_advert: now,
+      out_path_len: i === 0 ? 0 : -1,
+      added_to_node: i === 0,
+    };
+  });
+  contacts[0].adv_name = "My Repeater";
+  contacts[0].adv_lat = home.latitude + 0.012;
+  contacts[0].adv_lon = home.longitude + 0.01;
+
+  const repeaters = contacts.filter((c) => c.type === 2 && c.adv_lat);
+  const distance = (a, b) => Math.hypot(a.adv_lat - b.adv_lat, (a.adv_lon - b.adv_lon) * 0.62);
+  // Walk from a start node towards home, from neighbour to neighbour.
+  const route = (start) => {
+    const path = [];
+    let at = start;
+    while (at !== contacts[0] && path.length < 12) {
+      const left = distance(at, contacts[0]);
+      const next = repeaters
+        .filter((r) => r !== at && distance(r, contacts[0]) < left)
+        .sort((a, b) => distance(a, at) - distance(b, at))[0];
+      at = next || contacts[0];
+      path.push(at);
+    }
+    return path;
+  };
+  let count = 0;
+  const packet = () => {
+    const from = repeaters[1 + Math.floor(rnd() * (repeaters.length - 1))];
+    const type = [4, 5, 0, 4, 2][count % 5];
+    const payload = {
+      payload_type: type, route_type: 1, path_hash_size: 2, pkt_hash: ++count, pkt_payload: type === 4 ? from.public_key : "00",
+      path: route(from).map((r) => r.public_key.slice(0, 4)).join(""),
+    };
+    if (type === 5) payload.decrypted = { decrypted: true, channel_name: "#test", text: `${from.adv_name}: Hello mesh!` };
+    return { data: { event_type: "EventType.RX_LOG_DATA", entry_id: "demo", timestamp: Date.now() / 1000 + count / 1e4, payload } };
+  };
+
+  const dark = q.has("dark");
+  if (dark) {
+    const colors = { "card-background-color": "#1c1c1c", "primary-text-color": "#e1e1e1", "divider-color": "#444", "secondary-text-color": "#9b9b9b" };
+    for (const [k, v] of Object.entries(colors)) document.documentElement.style.setProperty(`--${k}`, v);
+  }
+  const card = document.createElement("meshcore-map-card");
+  card.setConfig({ type: "custom:meshcore-map-card" });
+  card.hass = {
+    config: home,
+    language: q.get("lang") || "en",
+    themes: { darkMode: dark },
+    services: { meshcore: { get_contacts: {} } },
+    callWS: async () => ({ response: { contacts } }),
+    connection: {
+      subscribeEvents: async (callback) => {
+        if (q.has("user")) throw { code: "unauthorized" };
+        for (let i = 0; i < 6; i++) callback(packet());
+        if (q.has("select")) card.shadowRoot.querySelectorAll(".item")[2].click();
+        const timer = setInterval(() => callback(packet()), 4000);
+        return () => clearInterval(timer);
+      },
+    },
+  };
+  document.getElementById("host").append(card);
+  window.card = card;
+</script>
+</html>
