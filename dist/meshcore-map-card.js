@@ -4,7 +4,7 @@
  * Data: the action meshcore.get_contacts and the event meshcore_raw_event. The card never transmits.
  * MIT License. Options: see README.md
  */
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const LEAFLET = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/";
 const JS_SRI = "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH";
 const CSS_SRI = "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H";
@@ -38,7 +38,6 @@ const STRINGS = {
     live: "Live",
     loading: "Loading nodes …",
     waiting: "Waiting for radio traffic …",
-    adminOnly: "Only administrators can see live radio traffic.",
     noAction: "The action meshcore.get_contacts is missing. Is the MeshCore integration set up and up to date?",
     noLibrary: "The map library could not be loaded. Is this device online?",
     error: (m) => `Error: ${m}`,
@@ -64,7 +63,7 @@ const STRINGS = {
       activity: "Show live radio traffic",
       refresh: "Refresh interval in seconds",
       height: "Fixed height, for example 600px",
-      entry_id: "MeshCore config entry (only with several companions)",
+      entry_id: "Only this companion (empty = all)",
     },
   },
   de: {
@@ -85,7 +84,6 @@ const STRINGS = {
     live: "Live",
     loading: "Lade Knoten …",
     waiting: "Warte auf Funkverkehr …",
-    adminOnly: "Den Live-Funkverkehr können nur Administratoren sehen.",
     noAction: "Die Aktion meshcore.get_contacts fehlt. Ist die MeshCore-Integration eingerichtet und aktuell?",
     noLibrary: "Die Kartenbibliothek konnte nicht geladen werden. Ist dieses Gerät online?",
     error: (m) => `Fehler: ${m}`,
@@ -111,7 +109,7 @@ const STRINGS = {
       activity: "Live-Funkverkehr anzeigen",
       refresh: "Aktualisierung in Sekunden",
       height: "Feste Höhe, zum Beispiel 600px",
-      entry_id: "MeshCore-Eintrag (nur bei mehreren Geräten)",
+      entry_id: "Nur dieses MeshCore-Gerät (leer = alle)",
     },
   },
 };
@@ -246,6 +244,9 @@ class MeshcoreMapCard extends HTMLElement {
   async _start() {
     if (this._built || !this.isConnected || !this._hass || !this._config) return;
     this._built = true;
+    // Home Assistant lets only administrators read the packet events: leave out the live view for everyone else.
+    if (this._hass.user && !this._hass.user.is_admin) this._denied = true;
+    if (this._denied) this._live = false;
     this._build();
     const mapEl = this._mapEl;
     const stale = () => !this._built || mapEl !== this._mapEl;
@@ -293,6 +294,7 @@ class MeshcoreMapCard extends HTMLElement {
       .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--divider-color, #ddd);
         border-radius: 16px; padding: 0 12px; height: 32px; background: none; color: inherit; font: inherit;
         font-size: 13px; cursor: pointer; }
+      .chip[hidden] { display: none; }
       .chip[aria-pressed="false"] { opacity: .45; text-decoration: line-through; }
       .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
       select, input { height: 32px; box-sizing: border-box; border: 1px solid var(--divider-color, #ddd);
@@ -339,6 +341,8 @@ class MeshcoreMapCard extends HTMLElement {
     this._chips.style.padding = "0";
 
     const live = el("button", "chip");
+    live.hidden = !!this._denied;
+    this._liveChip = live;
     const liveDot = el("span", "dot");
     liveDot.style.background = LIVE;
     live.append(liveDot, t.live);
@@ -432,22 +436,43 @@ class MeshcoreMapCard extends HTMLElement {
     this._map.fitBounds(this._L.latLngBounds(list.map((c) => [c.lat, c.lon])), { padding: [30, 30], maxZoom: 15 });
   }
 
+  // The companions to read: the configured one, or all that are connected.
+  async _entries() {
+    if (this._config.entry_id) return [this._config.entry_id];
+    try {
+      const entries = await this._hass.callWS({ type: "config_entries/get", domain: "meshcore" });
+      const ids = entries.filter((e) => e.state === "loaded").map((e) => e.entry_id);
+      if (ids.length) return ids;
+    } catch (err) {
+      // Fall through: without an entry, the integration picks one itself.
+    }
+    return [undefined];
+  }
+
+  async _contactsOf(id) {
+    const res = await this._hass.callWS({
+      type: "call_service",
+      domain: "meshcore",
+      service: "get_contacts",
+      service_data: id ? { entry_id: id } : {},
+      return_response: true,
+    });
+    const body = (res && res.response) || {};
+    if (body.error) throw new Error(body.message || body.error);
+    return body.contacts || [];
+  }
+
   async _load() {
     try {
       const services = this._hass.services;
       if (services && !(services.meshcore && services.meshcore.get_contacts)) throw new Error(this._t.noAction);
-      const res = await this._hass.callWS({
-        type: "call_service",
-        domain: "meshcore",
-        service: "get_contacts",
-        service_data: this._config.entry_id ? { entry_id: this._config.entry_id } : {},
-        return_response: true,
-      });
-      const body = (res && res.response) || {};
-      if (body.error) throw new Error(body.message || body.error);
-      this._all = (body.contacts || []).map((c) => {
+      const lists = await Promise.allSettled((await this._entries()).map((id) => this._contactsOf(id)));
+      const read = lists.filter((r) => r.status === "fulfilled");
+      if (!read.length) throw lists[0].reason;
+      const nodes = new Map();
+      for (const c of read.flatMap((r) => r.value)) {
         const key = String(c.public_key || "").toLowerCase();
-        return {
+        const node = {
           key,
           prefix: c.pubkey_prefix || key.slice(0, 12),
           name: String(c.adv_name || this._t.noName),
@@ -459,7 +484,15 @@ class MeshcoreMapCard extends HTMLElement {
           hops: Number(c.out_path_len),
           added: !!c.added_to_node,
         };
-      });
+        const old = nodes.get(key);
+        if (old) {
+          // Several companions know this node: take the newest data, but keep the shortest known way.
+          const ways = [old.hops, node.hops].filter((n) => n >= 0);
+          const best = node.heard > old.heard ? node : old;
+          nodes.set(key, { ...best, added: old.added || node.added, hops: ways.length ? Math.min(...ways) : -1 });
+        } else nodes.set(key, node);
+      }
+      this._all = [...nodes.values()];
       this._hops.clear();
       this._contacts = this._all.filter((c) => Number.isFinite(c.lat) && Number.isFinite(c.lon) && (c.lat || c.lon) &&
         Math.abs(c.lat) <= 90 && Math.abs(c.lon) <= 180);
@@ -575,19 +608,29 @@ class MeshcoreMapCard extends HTMLElement {
   }
 
   async _subscribe(stale) {
+    if (this._denied) return;
     try {
       const unsub = await this._hass.connection.subscribeEvents((ev) => this._packet(ev.data), "meshcore_raw_event");
       if (stale()) unsub();
       else this._unsub = unsub;
     } catch (err) {
+      if (stale()) return;
       this._denied = true;
-      this._renderLog();
+      this._live = false;
+      this._liveChip.hidden = this._logEl.hidden = true;
+      this._render();
+      this._drawRoutes();
     }
   }
 
   _log() {
+    return activity.filter((a) => this._paths(a).length);
+  }
+
+  // The activity list is shared by all cards: use only what the configured companion received.
+  _paths(a) {
     const entry = this._config.entry_id;
-    return entry ? activity.filter((a) => a.entry === entry) : activity;
+    return entry ? a.paths.filter((p) => p.entry === entry) : a.paths;
   }
 
   // Resolve a repeater hash from a packet path. Ambiguous hashes stay unresolved instead of being guessed.
@@ -611,11 +654,11 @@ class MeshcoreMapCard extends HTMLElement {
     const hashes = [];
     for (let i = 0; i + size <= path.length; i += size) hashes.push(path.slice(i, i + size));
 
-    const id = `${d.entry_id}-${p.payload_type}-${p.pkt_hash}`;
+    // The hash covers the content only, so copies heard by several companions become one item.
+    const id = `${p.payload_type}-${p.pkt_hash}`;
     let a = activity.find((x) => x.id === id && now - x.last < 120);
     if (!a) {
-      a = { id, entry: d.entry_id, ts: now, type: p.payload_type, flood, key: "", name: "", text: "", paths: [] };
-      const dec = p.decrypted;
+      a = { id, ts: now, type: p.payload_type, flood, key: "", name: "", text: "", paths: [] };
       if (p.payload_type === 4) {
         a.key = String(p.pkt_payload || "").slice(0, 64).toLowerCase();
         const known = this._all.find((c) => c.key === a.key);
@@ -626,19 +669,24 @@ class MeshcoreMapCard extends HTMLElement {
             this._load().then(() => this._renderLog());
           }, 10000);
         }
-      } else if (dec && dec.decrypted && dec.text) {
-        const text = String(dec.text);
-        const cut = text.indexOf(": ");
-        a.name = cut > 0 ? text.slice(0, cut) : "";
-        a.text = cut > 0 ? text.slice(cut + 2) : text;
-        a.channel = dec.channel_name;
       }
       activity.unshift(a);
       if (activity.length > MAX_LOG) activity.length = MAX_LOG;
     }
     a.last = now;
+    // Perhaps only one of the companions knows the channel.
+    const dec = p.decrypted;
+    if (!a.text && p.payload_type !== 4 && dec && dec.decrypted && dec.text) {
+      const text = String(dec.text);
+      const cut = text.indexOf(": ");
+      a.name = cut > 0 ? text.slice(0, cut) : "";
+      a.text = cut > 0 ? text.slice(cut + 2) : text;
+      a.channel = dec.channel_name;
+    }
     // With two cards on one page, each event arrives twice: count it once.
-    if (!a.paths.some((x) => x.at === d.timestamp)) a.paths.push({ hashes, at: d.timestamp });
+    if (!a.paths.some((x) => x.at === d.timestamp && x.entry === d.entry_id)) {
+      a.paths.push({ hashes, at: d.timestamp, entry: d.entry_id });
+    }
     if (!this._live) return;
     this._renderLog();
     this._drawRoutes();
@@ -681,7 +729,7 @@ class MeshcoreMapCard extends HTMLElement {
         const age = now - a.last;
         if (!chosen && (this._sel || age > KEEP)) continue;
         const level = chosen || age < FRESH ? 2 : 1;
-        for (const path of a.paths) {
+        for (const path of this._paths(a)) {
           const pts = this._points(a, path);
           pts.forEach((b, i) => {
             if (level === 2 && b.key !== "home") put(`o${b.key}`, { level, at: b.at });
@@ -722,8 +770,8 @@ class MeshcoreMapCard extends HTMLElement {
     const box = this._logEl;
     if (!box || !this._live) return;
     const log = this._log();
-    if (this._denied || !log.length) {
-      box.replaceChildren(el("p", "", this._denied ? t.adminOnly : t.waiting));
+    if (!log.length) {
+      box.replaceChildren(el("p", "", t.waiting));
       return;
     }
     const top = box.scrollTop;
@@ -739,11 +787,12 @@ class MeshcoreMapCard extends HTMLElement {
         const name = (from && from.name) || a.name || (a.key ? t.newNode(a.key.slice(0, 6)) : "");
         if (name) b.append(el("b", "", name));
         if (a.text) b.append(el("div", "", a.text));
-        const best = a.paths.reduce((x, y) => (y.hashes.length < x.hashes.length ? y : x));
+        const paths = this._paths(a);
+        const best = paths.reduce((x, y) => (y.hashes.length < x.hashes.length ? y : x));
         const n = best.hashes.length;
         const last = n ? best.hashes[n - 1] : "";
         const way = !a.flood ? t.viaUnknown : n ? t.via(n, (this._hop(last) || {}).name || last) : t.viaDirect;
-        b.append(el("small", "", `${way}${a.paths.length > 1 ? t.copies(a.paths.length) : ""}`));
+        b.append(el("small", "", `${way}${paths.length > 1 ? t.copies(paths.length) : ""}`));
         b.onclick = () => this._select(a);
         return b;
       })
@@ -760,7 +809,7 @@ class MeshcoreMapCard extends HTMLElement {
     this._renderLog();
     this._drawRoutes();
     if (!this._sel || !this._map) return;
-    const pts = a.paths.flatMap((p) => this._points(a, p)).map((p) => p.at);
+    const pts = this._paths(a).flatMap((p) => this._points(a, p)).map((p) => p.at);
     if (pts.length) this._map.fitBounds(this._L.latLngBounds(pts), { padding: [40, 40], maxZoom: 14 });
   }
 }

@@ -2,7 +2,7 @@
 <!--
   Demo with invented nodes, no Home Assistant needed. From the repository root:
     python3 -m http.server 8000     then open http://localhost:8000/demo/
-  URL options: ?lang=de  ?dark  ?user (not an administrator)  ?select (opens one route)
+  URL options: ?lang=de  ?dark  ?user (not an administrator)  ?two (two companions)  ?select (opens one route)
 -->
 <html lang="en">
 <meta charset="utf-8">
@@ -77,23 +77,34 @@
     return { data: { event_type: "EventType.RX_LOG_DATA", entry_id: "demo", timestamp: Date.now() / 1000 + count / 1e4, payload } };
   };
 
+  const entries = q.has("two") ? ["demo", "demo2", "broken"] : ["demo"];
   const dark = q.has("dark");
   if (dark) {
     const colors = { "card-background-color": "#1c1c1c", "primary-text-color": "#e1e1e1", "divider-color": "#444", "secondary-text-color": "#9b9b9b" };
     for (const [k, v] of Object.entries(colors)) document.documentElement.style.setProperty(`--${k}`, v);
   }
   const card = document.createElement("meshcore-map-card");
-  card.setConfig({ type: "custom:meshcore-map-card" });
+  card.setConfig({ type: "custom:meshcore-map-card", ...(q.get("entry") && { entry_id: q.get("entry") }) });
   card.hass = {
     config: home,
     language: q.get("lang") || "en",
+    user: { is_admin: !q.has("user") },
     themes: { darkMode: dark },
     services: { meshcore: { get_contacts: {} } },
-    callWS: async () => ({ response: { contacts } }),
+    callWS: async (msg) => {
+      if (msg.type === "config_entries/get") return entries.map((entry_id) => ({ entry_id, state: "loaded" }));
+      const id = msg.service_data.entry_id;
+      if (id === "broken") return { response: { contacts: [], error: "no_coordinator" } };
+      return { response: { contacts: !q.has("two") ? contacts : id === "demo" ? contacts.slice(0, 60) : contacts.slice(30) } };
+    },
     connection: {
       subscribeEvents: async (callback) => {
         if (q.has("user")) throw { code: "unauthorized" };
-        for (let i = 0; i < 6; i++) callback(packet());
+        for (let i = 0; i < 6; i++) {
+          const event = packet();
+          callback(event);
+          if (q.has("two")) callback({ data: { ...event.data, entry_id: "demo2" } });
+        }
         if (q.has("select")) card.shadowRoot.querySelectorAll(".item")[2].click();
         const timer = setInterval(() => callback(packet()), 4000);
         return () => clearInterval(timer);

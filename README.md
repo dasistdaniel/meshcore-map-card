@@ -35,7 +35,7 @@ The **Contact Discovery Mode** of the integration can stay on **Data only**. It 
 ### Manual
 
 1. Copy `dist/meshcore-map-card.js` to `/config/www/`.
-2. Add `/local/meshcore-map-card.js?v=1.2.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
+2. Add `/local/meshcore-map-card.js?v=1.2.1` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
 
 ## Usage
 
@@ -61,7 +61,7 @@ All options are optional.
 | `activity` | `true` | Show live radio traffic when the card opens. |
 | `refresh` | `300` | Seconds between two reads of the node list, at least 30. |
 | `height` | | Fixed height, for example `600px`. |
-| `entry_id` | | Config entry of the companion, if you have more than one. |
+| `entry_id` | all | Show only what this companion knows and hears. The editor offers a list. |
 | `tile_url` | OpenStreetMap | Other map tiles, for example `https://example.com/{z}/{x}/{y}.png`. YAML only. |
 | `tile_attribution` | | Attribution for `tile_url`. YAML only. |
 
@@ -76,7 +76,8 @@ All options are optional.
 ## Good to know
 
 - **You see what your companion hears**, not the whole network.
-- **Live traffic is for administrators only.** Home Assistant does not let other users read these events. Everyone can see the nodes.
+- **Several companions** are combined: each node and each packet appears once. All routes end at your home location, even if a companion is somewhere else. To see only one companion, choose it in the editor.
+- **Live traffic is for administrators only.** Home Assistant does not let other users read these events. They see the map with all nodes, without the live list.
 - **Packets identify repeaters by a short hash.** With 1-byte hashes, several repeaters can share one. The card then leaves the hop open instead of guessing.
 - **The activity list starts empty** when you load the page and keeps the last 100 packets.
 - **Keep your database small.** The integration fires many `meshcore_raw_event` events, and Home Assistant stores them by default. The card does not need them in the database:
@@ -102,7 +103,7 @@ There is no build step. `demo/` runs the card with invented nodes:
 python3 -m http.server 8000
 ```
 
-Then open `http://localhost:8000/demo/`. Add `?dark`, `?lang=de`, `?user` or `?select` to try variants. To add a language, copy the block `en` in `STRINGS`.
+Then open `http://localhost:8000/demo/`. Add `?dark`, `?lang=de`, `?user`, `?two` (two companions) or `?select` to try variants. To add a language, copy the block `en` in `STRINGS`.
 
 ## Deutsch
 
