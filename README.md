@@ -9,7 +9,7 @@ A Home Assistant dashboard card that shows your discovered [MeshCore](https://me
 ## Features
 
 - **All discovered nodes** that advertise a position: repeaters, clients, room servers and sensors
-- **Live routes**: when your companion hears a packet, the card draws the repeaters it travelled through
+- **Live routes**: when your companion hears a packet, the card draws the repeaters it travelled through and lights up the new route for a moment
 - **Activity list** with time, packet type, hops and, where readable, sender and text. Click an entry to highlight its route, fade all other nodes and list every hop with its distance. Click it again to go back.
 - **Heatmap** of the most used links between nodes
 - **Filters** by node type and by when a node was last heard, plus a search by name or ID
@@ -39,7 +39,7 @@ The **Contact Discovery Mode** of the integration can stay on **Data only**. It 
 ### Manual
 
 1. Copy `dist/meshcore-map-card.js` to `/config/www/`.
-2. Add `/local/meshcore-map-card.js?v=1.5.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
+2. Add `/local/meshcore-map-card.js?v=1.6.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
 
 ## Usage
 

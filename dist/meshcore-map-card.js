@@ -4,7 +4,7 @@
  * Data: the action meshcore.get_contacts and the event meshcore_raw_event. The card never transmits.
  * MIT License. Options: see README.md
  */
-const VERSION = "1.5.0";
+const VERSION = "1.6.0";
 const LEAFLET = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/";
 const JS_SRI = "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH";
 const CSS_SRI = "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H";
@@ -15,6 +15,7 @@ const OSM_ATTRIBUTION =
 const DEFAULTS = { max_age_days: 7, radius_km: 25, refresh: 300, activity: true, heatmap: false };
 const COLORS = { 2: "#1976d2", 1: "#e67700", 3: "#8e24aa", 4: "#00897b", 0: "#607d8b" };
 const LIVE = "#e91e90";
+const FLASH = 2.5; // seconds a new item lights up, in the live list and on the map
 const FRESH = 12; // seconds a route stays highlighted
 const KEEP = 300; // seconds until a route disappears
 const MAX_LOG = 100;
@@ -377,7 +378,7 @@ class MeshcoreMapCard extends HTMLElement {
     this._unsub = undefined;
     if (this._resize) this._resize.disconnect();
     const map = this._map;
-    this._resize = this._map = this._layer = this._node = undefined;
+    this._resize = this._map = this._layer = this._glow = this._node = undefined;
     if (map) map.remove(); // closes an open popup, which must not draw any more
     this._markers = new Map();
     this._links = new Map();
@@ -459,6 +460,8 @@ class MeshcoreMapCard extends HTMLElement {
         border-bottom: 1px solid var(--divider-color, #ddd); padding: 8px 10px; color: inherit; font: inherit;
         font-size: 13px; line-height: 1.4; cursor: pointer; overflow-wrap: anywhere; }
       .item[aria-pressed="true"] { border-left-color: ${LIVE}; background: rgba(233,30,144,.12); }
+      .item.new { animation: flash ${FLASH}s ease-out; }
+      @keyframes flash { from, 20% { background-color: rgba(233,30,144,.4); } }
       .item small { display: block; font-size: 12px; color: var(--secondary-text-color, #727272); }
       .item b { font-weight: 600; }
       .hops { border-left: 3px solid ${LIVE}; border-bottom: 1px solid var(--divider-color, #ddd); padding: 8px 10px;
@@ -471,6 +474,8 @@ class MeshcoreMapCard extends HTMLElement {
         .body { flex-direction: column; }
         .log { flex: 0 0 32%; border-left: 0; border-top: 1px solid var(--divider-color, #ddd); }
       }
+      .glow { animation: glow ${FLASH}s ease-out forwards; }
+      @keyframes glow { from, 20% { opacity: .7; } to { opacity: 0; } }
       .map { flex: 1 1 auto; min-width: 0; min-height: 150px; z-index: 0; isolation: isolate; background: #d5dadd; }
       .dark .leaflet-tile-pane { filter: invert(.9) hue-rotate(170deg) brightness(1.2) contrast(.9) saturate(.4); }
       .dark .map { background: #222; }
@@ -616,6 +621,9 @@ class MeshcoreMapCard extends HTMLElement {
     }).addTo(this._map);
     this._map.createPane("routes").style.zIndex = 390;
     this._routes = L.canvas({ pane: "routes" });
+    this._map.createPane("glow").style.zIndex = 391;
+    this._glowSvg = L.svg({ pane: "glow" }); // SVG, so that CSS can fade it
+    this._glow = L.layerGroup().addTo(this._map);
     this._layer = L.layerGroup().addTo(this._map);
     this._homeMarker = L.marker(this._home, {
       icon: L.divIcon({ className: "", html: '<div class="home"></div>', iconSize: [14, 14] }),
@@ -1034,14 +1042,34 @@ class MeshcoreMapCard extends HTMLElement {
       a.channel = dec.channel_name;
     }
     // With two cards on one page, each event arrives twice: count it once.
-    if (!a.paths.some((x) => x.at === d.timestamp && x.entry === d.entry_id)) {
-      const path = { hashes, at: d.timestamp, entry: d.entry_id };
-      a.paths.push(path);
-      this._count(a, path);
+    const way = { hashes, at: d.timestamp, entry: d.entry_id };
+    if (!a.paths.some((x) => x.at === way.at && x.entry === way.entry)) {
+      a.paths.push(way);
+      this._count(a, way);
     }
     if (!this._live) return;
     this._renderLog();
     this._drawRoutes();
+    this._flash(a, way);
+  }
+
+  // Light up the way of a packet that has just arrived. A selected route and the heatmap stay undisturbed.
+  _flash(a, path) {
+    if (!this._map || !this._placed || this._heat || this._sel || this._focusKey) return;
+    if (this._scope() && path.entry !== this._scope()) return;
+    const L = this._L;
+    const base = { pane: "glow", renderer: this._glowSvg, interactive: false, color: LIVE, className: "glow" };
+    const pts = this._points(a, path);
+    const shapes = pts.filter((p) => p.key !== "home").map((p) => L.circleMarker(p.at, { ...base, radius: 17, weight: 8, fill: false }));
+    pts.slice(1).forEach((b, i) => {
+      shapes.push(L.polyline([pts[i].at, b.at], { ...base, weight: 14, dashArray: b.gap ? "4 20" : null }));
+    });
+    for (const shape of shapes) {
+      this._glow.addLayer(shape);
+      setTimeout(() => {
+        if (this._glow) this._glow.removeLayer(shape);
+      }, FLASH * 1000);
+    }
   }
 
   // Count each link once per packet, no matter how many copies arrive. Links with an unknown node are left out.
@@ -1108,6 +1136,10 @@ class MeshcoreMapCard extends HTMLElement {
         if (focus && focus.has(m.contact.key)) m.bringToFront();
       }
     }
+    // After a change of the view, nothing of the old one may stay: screenshot mode hides some routes.
+    const view = [this._live, this._heat, this._private, this._scope(), this._sel, focusKey].join();
+    if (view !== this._view) this._glow.clearLayers();
+    this._view = view;
     const want = new Map();
     const put = (key, item) => {
       const old = want.get(key);
@@ -1220,6 +1252,12 @@ class MeshcoreMapCard extends HTMLElement {
         const b = el("button", "item");
         b.dataset.id = a.id;
         b.setAttribute("aria-pressed", String(this._sel === a.id));
+        // The list is rebuilt with every packet: continue the animation at the age of the item instead of restarting it.
+        const age = Date.now() / 1000 - a.ts;
+        if (age < FLASH) {
+          b.classList.add("new");
+          b.style.animationDelay = `${-age}s`;
+        }
         const kind = t.packets[a.type] || t.packet;
         b.append(el("small", "", `${this._time(new Date(a.ts * 1000))} ${kind}${a.channel && !this._private ? t.inChannel(a.channel) : ""}`));
         const name = this._sender(a) || (a.key && !this._private && !this._origin(a) ? t.newNode(a.key.slice(0, 6)) : "");
