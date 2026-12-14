@@ -4,7 +4,7 @@
  * Data: the action meshcore.get_contacts and the event meshcore_raw_event. The card never transmits.
  * MIT License. Options: see README.md
  */
-const VERSION = "1.6.0";
+const VERSION = "1.6.1";
 const LEAFLET = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/";
 const JS_SRI = "sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH";
 const CSS_SRI = "sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H";
@@ -621,7 +621,8 @@ class MeshcoreMapCard extends HTMLElement {
     }).addTo(this._map);
     this._map.createPane("routes").style.zIndex = 390;
     this._routes = L.canvas({ pane: "routes" });
-    this._map.createPane("glow").style.zIndex = 391;
+    // Above the nodes (400), which would cover it where they are dense, and transparent for clicks.
+    Object.assign(this._map.createPane("glow").style, { zIndex: 450, pointerEvents: "none" });
     this._glowSvg = L.svg({ pane: "glow" }); // SVG, so that CSS can fade it
     this._glow = L.layerGroup().addTo(this._map);
     this._layer = L.layerGroup().addTo(this._map);
@@ -1053,9 +1054,9 @@ class MeshcoreMapCard extends HTMLElement {
     this._flash(a, way);
   }
 
-  // Light up the way of a packet that has just arrived. A selected route and the heatmap stay undisturbed.
+  // Light up the way of a packet that has just arrived. A selected route stays undisturbed.
   _flash(a, path) {
-    if (!this._map || !this._placed || this._heat || this._sel || this._focusKey) return;
+    if (!this._map || !this._placed || this._sel || this._focusKey) return;
     if (this._scope() && path.entry !== this._scope()) return;
     const L = this._L;
     const base = { pane: "glow", renderer: this._glowSvg, interactive: false, color: LIVE, className: "glow" };

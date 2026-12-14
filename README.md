@@ -39,7 +39,7 @@ The **Contact Discovery Mode** of the integration can stay on **Data only**. It 
 ### Manual
 
 1. Copy `dist/meshcore-map-card.js` to `/config/www/`.
-2. Add `/local/meshcore-map-card.js?v=1.6.0` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
+2. Add `/local/meshcore-map-card.js?v=1.6.1` as a resource of the type **JavaScript module**. Change the number after each update, so that browsers load the new file.
 
 ## Usage
 
